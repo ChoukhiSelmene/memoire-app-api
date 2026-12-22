@@ -7,11 +7,6 @@ on:
   push:
     branches: [main, 'release-candidate/**']
 
-permissions:
-  contents: write       # création du tag et de la GitHub Release
-  packages: write       # publication de l'image sur ghcr.io
-  pull-requests: read   # retrouver la PR mergée dans main
-
 # Deux merges rapprochés sur la même branche ne doivent pas calculer le même numéro de RC
 concurrency:
   group: release-${{ github.ref }}
@@ -20,6 +15,9 @@ concurrency:
 jobs:
   version:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read        # lecture des tags existants
+      pull-requests: read   # retrouver la PR mergée dans main
     # La création d'une branche de version ne publie rien : le premier RC naît du premier merge
     if: ${{ !github.event.created }}
     outputs:
@@ -40,7 +38,7 @@ jobs:
       run: |
         set -euo pipefail
         SEMVER='^[0-9]+\.[0-9]+\.[0-9]+$'
-        tag_exists() { git rev-parse -q --verify "refs/tags/$1" >/dev/null; }
+        tag_exists() { local tag="$1"; git rev-parse -q --verify "refs/tags/$tag" >/dev/null; }
 
         if [[ "$GITHUB_REF_NAME" == release-candidate/* ]]; then
           BASE="${GITHUB_REF_NAME#release-candidate/}"
@@ -72,6 +70,9 @@ jobs:
     needs: version
     if: ${{ needs.version.outputs.skip == 'false' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # création du tag et de la GitHub Release
+      packages: write   # publication de l'image sur ghcr.io
     env:
       VERSION: ${{ needs.version.outputs.version }}
       PRERELEASE: ${{ needs.version.outputs.prerelease }}
