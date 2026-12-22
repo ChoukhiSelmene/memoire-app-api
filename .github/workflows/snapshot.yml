@@ -1,0 +1,137 @@
+name: Snapshot
+
+# Image temporaire pour tester une branche en environnement de dev, sans créer de RC :
+# - étiquette "snapshot" posée sur une PR : une image à la pose, puis à chaque push tant qu'elle reste posée ;
+# - ou lancement manuel (Actions > Snapshot > Run workflow) sur n'importe quelle branche.
+# Condition : la version du pom.xml se termine par -SNAPSHOT.
+# Image : X.Y.Z-SNAPSHOT-<sha court>. Ni tag git, ni release, compteur de RC inchangé.
+# Les images snapshot de plus de 7 jours sont supprimées (à chaque snapshot et chaque nuit).
+on:
+  pull_request:
+    types: [labeled, synchronize]
+  workflow_dispatch:
+  schedule:
+    - cron: '0 3 * * *'   # nettoyage quotidien (actif une fois le workflow présent sur main)
+
+concurrency:
+  group: snapshot-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Durée de vie surchargeable par la variable de dépôt SNAPSHOT_MAX_AGE_DAYS
+  MAX_AGE_DAYS: ${{ vars.SNAPSHOT_MAX_AGE_DAYS || '7' }}
+
+jobs:
+  snapshot:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'snapshot'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.version.outputs.image }}
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        # Sur une PR : le dernier commit de la branche, pas le commit de merge simulé
+        ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+    - name: Set up JDK 21
+      uses: actions/setup-java@v5
+      with:
+        java-version: '21'
+        distribution: 'temurin'
+        cache: maven
+
+    - name: Check version and compute image tag
+      id: version
+      run: |
+        POM_VERSION=$(mvn -B -q help:evaluate -Dexpression=project.version -DforceStdout)
+        if [[ "$POM_VERSION" != *-SNAPSHOT ]]; then
+          echo "::error::La version du pom.xml ($POM_VERSION) ne se termine pas par -SNAPSHOT : pas de snapshot."
+          exit 1
+        fi
+        SHORT_SHA=$(git rev-parse --short=7 HEAD)
+        IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/nida-i:${POM_VERSION}-${SHORT_SHA}"
+        echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+        echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+        echo "Image snapshot : $IMAGE"
+
+    - name: Log in to GitHub Container Registry
+      uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+    # Un même commit ne produit qu'une snapshot : repousser le tag laisserait
+    # l'ancienne version sans tag, invisible pour le nettoyage
+    - name: Check if this snapshot already exists
+      id: exists
+      run: |
+        if docker buildx imagetools inspect "$IMAGE" >/dev/null 2>&1; then
+          echo "::notice::$IMAGE existe déjà : rien à reconstruire."
+          echo "found=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "found=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Build and test
+      if: steps.exists.outputs.found == 'false'
+      run: mvn -B clean verify
+
+    # provenance désactivée : une seule version de package par snapshot, simple à supprimer
+    - name: Build and push image
+      if: steps.exists.outputs.found == 'false'
+      uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+      with:
+        context: .
+        push: true
+        provenance: false
+        tags: ${{ env.IMAGE }}
+        labels: |
+          org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          org.opencontainers.image.revision=${{ github.event.pull_request.head.sha || github.sha }}
+
+    - name: Summary
+      run: |
+        {
+          echo "### Snapshot publiée"
+          echo ""
+          echo "\`$IMAGE\`"
+          echo ""
+          echo "Supprimée automatiquement après $MAX_AGE_DAYS jours."
+        } >> "$GITHUB_STEP_SUMMARY"
+
+  cleanup:
+    needs: snapshot
+    # Après chaque snapshot (même si elle a été sautée) et lors du passage quotidien
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || needs.snapshot.result == 'success') }}
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+
+    steps:
+    - name: Delete snapshot images older than the retention period
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        set -euo pipefail
+        CUTOFF=$(date -u -d "$MAX_AGE_DAYS days ago" +%Y-%m-%dT%H:%M:%SZ)
+        echo "Suppression des images snapshot créées avant $CUTOFF"
+        # Seules les versions dont un tag contient -SNAPSHOT- sont concernées :
+        # les RC et les versions stables ne sont jamais touchées.
+        IDS=$(gh api --paginate "users/$GITHUB_REPOSITORY_OWNER/packages/container/nida-i/versions" \
+          --jq ".[] | select(any(.metadata.container.tags[]; contains(\"-SNAPSHOT-\"))) | select(.created_at < \"$CUTOFF\") | .id")
+        for ID in $IDS; do
+          echo "Suppression de la version $ID"
+          gh api -X DELETE "users/$GITHUB_REPOSITORY_OWNER/packages/container/nida-i/versions/$ID"
+        done
+        echo "Terminé ($(echo "$IDS" | grep -c . || true) image(s) supprimée(s))."

@@ -18,8 +18,8 @@ jobs:
     permissions:
       contents: read        # lecture des tags existants
       pull-requests: read   # retrouver la PR mergée dans main
-    # La création d'une branche de version ne publie rien : le premier RC naît du premier merge
-    if: ${{ !github.event.created }}
+    # Créer ou supprimer une branche de version ne publie rien : le premier RC naît du premier merge
+    if: ${{ !github.event.created && !github.event.deleted }}
     outputs:
       version: ${{ steps.compute.outputs.version }}
       prerelease: ${{ steps.compute.outputs.prerelease }}
