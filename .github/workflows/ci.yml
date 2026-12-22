@@ -29,10 +29,14 @@ jobs:
         distribution: 'temurin'
         cache: maven # Active le cache pour télécharger les dépendances plus vite aux prochains lancements
 
-    # 3. On lance les tests Maven
+    # 3. On lance les tests Maven et on produit le jar
     # Testcontainers démarre lui-même un PostgreSQL éphémère via le Docker du runner
     - name: Build and Test
-      run: mvn clean test -B
+      run: mvn clean verify -B
+
+    # 3 bis. On vérifie que l'image Docker se construit (sans la publier : c'est le rôle du workflow Release)
+    - name: Build Docker image (no push)
+      run: docker build -t nida-i:ci .
 
     # 4. On lance uniquement l'analyse SonarCloud AVEC le token
     - name: SonarCloud Scan

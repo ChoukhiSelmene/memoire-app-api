@@ -1,0 +1,4 @@
+# Le contexte de build ne contient QUE le jar : jamais de sources,
+# de configuration locale (local.properties) ni de secrets.
+*
+!target/*.jar
