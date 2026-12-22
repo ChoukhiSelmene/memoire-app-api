@@ -1,22 +1,87 @@
 name: Release
 
-# Un tag de version (v1.2.3, v1.3.0-rc.1...) produit une image Docker
-# immuable sur GitHub Container Registry et une GitHub Release.
+# Les tags et les images sont produits par la CI, jamais à la main :
+# - merge dans release-candidate/X.Y.Z            -> X.Y.Z-rc.N (image pour l'environnement dev)
+# - merge de release-candidate/X.Y.Z ou hotfix/X.Y.Z dans main -> X.Y.Z (image stable pour la prod)
 on:
   push:
-    tags: ['v*.*.*']
+    branches: [main, 'release-candidate/**']
 
-permissions:
-  contents: write   # création de la GitHub Release
-  packages: write   # publication de l'image sur ghcr.io
+# Deux merges rapprochés sur la même branche ne doivent pas calculer le même numéro de RC
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  image:
+  version:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read        # lecture des tags existants
+      pull-requests: read   # retrouver la PR mergée dans main
+    # La création d'une branche de version ne publie rien : le premier RC naît du premier merge
+    if: ${{ !github.event.created }}
+    outputs:
+      version: ${{ steps.compute.outputs.version }}
+      prerelease: ${{ steps.compute.outputs.prerelease }}
+      skip: ${{ steps.compute.outputs.skip }}
 
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
+      with:
+        fetch-depth: 0   # tous les tags, pour calculer le numéro de RC
+
+    - name: Compute version
+      id: compute
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        set -euo pipefail
+        SEMVER='^[0-9]+\.[0-9]+\.[0-9]+$'
+        tag_exists() { local tag="$1"; git rev-parse -q --verify "refs/tags/$tag" >/dev/null; }
+
+        if [[ "$GITHUB_REF_NAME" == release-candidate/* ]]; then
+          BASE="${GITHUB_REF_NAME#release-candidate/}"
+          [[ "$BASE" =~ $SEMVER ]] || { echo "::error::Branche invalide : $GITHUB_REF_NAME (attendu release-candidate/X.Y.Z)"; exit 1; }
+          if tag_exists "$BASE"; then echo "::error::La version $BASE est déjà livrée"; exit 1; fi
+          LAST=$(git tag -l "$BASE-rc.*" | sed "s/^$BASE-rc\.//" | sort -n | tail -1)
+          VERSION="$BASE-rc.$(( ${LAST:-0} + 1 ))"
+          PRERELEASE=true
+        else
+          # Sur main : la version vient du nom de la branche de la PR qui vient d'être mergée
+          HEAD_REF=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[0].head.ref // ""')
+          case "$HEAD_REF" in
+            release-candidate/*) VERSION="${HEAD_REF#release-candidate/}" ;;
+            hotfix/*)            VERSION="${HEAD_REF#hotfix/}" ;;
+            *)
+              echo "Push sur main sans version à livrer (PR : '$HEAD_REF') : rien à publier."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0 ;;
+          esac
+          [[ "$VERSION" =~ $SEMVER ]] || { echo "::error::Branche invalide : $HEAD_REF (attendu X.Y.Z)"; exit 1; }
+          if tag_exists "$VERSION"; then echo "::error::Le tag $VERSION existe déjà"; exit 1; fi
+          PRERELEASE=false
+        fi
+
+        echo "Version à publier : $VERSION"
+        { echo "version=$VERSION"; echo "prerelease=$PRERELEASE"; echo "skip=false"; } >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: version
+    if: ${{ needs.version.outputs.skip == 'false' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # création du tag et de la GitHub Release
+      packages: write   # publication de l'image sur ghcr.io
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0   # tags précédents, pour les notes de version
 
     - name: Set up JDK 21
       uses: actions/setup-java@v5
@@ -25,26 +90,24 @@ jobs:
         distribution: 'temurin'
         cache: maven
 
-    # v1.4.0-rc.1 -> 1.4.0-rc.1 : le jar porte la même version que l'image
-    - name: Set version from tag
-      run: |
-        echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
-        echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/nida-i" >> "$GITHUB_ENV"
+    - name: Set image name
+      run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/nida-i" >> "$GITHUB_ENV"
 
+    # Le jar porte la même version que l'image
     - name: Build and test
       run: |
         mvn -B versions:set -DnewVersion="$VERSION" -DgenerateBackupPoms=false
         mvn -B clean verify
 
-    # Tags d'image : 1.4.0 et 1.4 pour une version, uniquement 1.4.0-rc.1 pour une RC
+    # Tags d'image : 1.4.0 et 1.4 pour une version, uniquement 1.4.0-rc.N pour un RC
     - name: Image metadata
       id: meta
       uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
       with:
         images: ${{ env.IMAGE }}
         tags: |
-          type=semver,pattern={{version}}
-          type=semver,pattern={{major}}.{{minor}}
+          type=semver,pattern={{version}},value=${{ env.VERSION }}
+          type=semver,pattern={{major}}.{{minor}},value=${{ env.VERSION }}
 
     - name: Log in to GitHub Container Registry
       uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
@@ -64,11 +127,17 @@ jobs:
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}
 
-    - name: Create GitHub Release
+    # Le tag git est créé avec la release, sur le commit qui vient d'être construit
+    - name: Create tag and GitHub Release
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
-        PRERELEASE=""
-        [[ "$VERSION" == *-* ]] && PRERELEASE="--prerelease"
-        gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes $PRERELEASE \
-          --notes "Image : \`$IMAGE:$VERSION\`"
+        ARGS=(--target "$GITHUB_SHA" --title "$VERSION" --generate-notes)
+        if [[ "$PRERELEASE" == "true" ]]; then
+          ARGS+=(--prerelease)
+        else
+          # Notes d'une version stable : tout ce qui a changé depuis la version stable précédente
+          PREVIOUS=$(git tag -l '[0-9]*.[0-9]*.[0-9]*' | grep -v -- '-rc\.' | sort -V | tail -1 || true)
+          [[ -n "$PREVIOUS" ]] && ARGS+=(--notes-start-tag "$PREVIOUS")
+        fi
+        gh release create "$VERSION" "${ARGS[@]}" --notes "Image : \`$IMAGE:$VERSION\`"
