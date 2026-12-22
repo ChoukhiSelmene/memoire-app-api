@@ -14,23 +14,6 @@ jobs:
   build-and-test:
     runs-on: ubuntu-latest # Le serveur virtuel GitHub
 
-    # On démarre une base de données éphémère pour que Spring Boot puisse charger son contexte
-    services:
-      postgres:
-        image: postgres:15-alpine
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: root
-          POSTGRES_DB: test_db
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    
-    
     steps:
     # 1. On récupère le code source
     - name: Checkout repository
@@ -46,12 +29,9 @@ jobs:
         distribution: 'temurin'
         cache: maven # Active le cache pour télécharger les dépendances plus vite aux prochains lancements
 
-    # 3. On lance les tests Maven (avec les identifiants de la BDD éphémère injectés)
+    # 3. On lance les tests Maven
+    # Testcontainers démarre lui-même un PostgreSQL éphémère via le Docker du runner
     - name: Build and Test
-      env: 
-        DB_URL: jdbc:postgresql://localhost:5432/test_db
-        DB_USERNAME: postgres
-        DB_PASSWORD: root
       run: mvn clean test -B
 
     # 4. On lance uniquement l'analyse SonarCloud AVEC le token
@@ -61,19 +41,17 @@ jobs:
         SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
       run: mvn org.sonarsource.scanner.maven:sonar-maven-plugin:sonar -B
 
-    # 5. Démarrage éphémère de l'API pour extraire la spécification OpenAPI
+    # 5. Démarrage éphémère de l'API (avec son PostgreSQL Testcontainers) pour extraire la spécification OpenAPI
     - name: Extract OpenAPI JSON
-      env: 
-        DB_URL: jdbc:postgresql://localhost:5432/test_db
-        DB_USERNAME: postgres
-        DB_PASSWORD: root
       run: |
-        mvn package -DskipTests -B
-        java -jar target/*.jar &
-        sleep 15
-        curl -s http://localhost:8080/v3/api-docs > openapi.json
-        kill %1
-      
+        mvn spring-boot:test-run -B > app.log 2>&1 &
+        for i in $(seq 1 60); do
+          curl -sf http://localhost:8080/v3/api-docs -o openapi.json && break
+          sleep 3
+        done
+        kill %1 || true
+        test -s openapi.json || { cat app.log; exit 1; }
+
     # 6. Génération du site statique Swagger UI
     - name: Generate Swagger UI
       uses: Legion2/swagger-ui-action@eff65dc3f193f0a749872be82f74baa35be0797d #v1
