@@ -2,7 +2,7 @@
 # (values.yaml de sa branche + secrets déchiffrés).
 
 image:
-  repository: ghcr.io/choukhiselmene/nida-i
+  repository: ghcr.io/nida-i/nida-i
   # Vide = appVersion du chart. Pour une snapshot : tag explicite (ex. 0.1.0-SNAPSHOT-d5aa485)
   tag: ""
   pullPolicy: IfNotPresent
