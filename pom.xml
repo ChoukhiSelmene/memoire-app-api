@@ -32,9 +32,9 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
 	<!-- SonarQube Cloud variables -->
-    <sonar.organization>choukhiselmene</sonar.organization>
+    <sonar.organization>nida-i</sonar.organization>
     <sonar.host.url>https://sonarcloud.io</sonar.host.url>
-    <sonar.projectKey>ChoukhiSelmene_memoire-app-api</sonar.projectKey>
+    <sonar.projectKey>Nida-i_nida-i</sonar.projectKey>
 	<sonar.coverage.jacoco.xmlReportPaths>target/site/jacoco/jacoco.xml</sonar.coverage.jacoco.xmlReportPaths>
 </properties>
 	<dependencies>

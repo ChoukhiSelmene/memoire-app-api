@@ -126,12 +126,18 @@ jobs:
         set -euo pipefail
         CUTOFF=$(date -u -d "$MAX_AGE_DAYS days ago" +%Y-%m-%dT%H:%M:%SZ)
         echo "Suppression des images snapshot créées avant $CUTOFF"
+        # API des packages d'une organisation (orgs/...) ou d'un compte personnel (users/...)
+        if [[ "$(gh api "users/$GITHUB_REPOSITORY_OWNER" --jq .type)" == "Organization" ]]; then
+          PACKAGES="orgs/$GITHUB_REPOSITORY_OWNER/packages/container/nida-i"
+        else
+          PACKAGES="users/$GITHUB_REPOSITORY_OWNER/packages/container/nida-i"
+        fi
         # Seules les versions dont un tag contient -SNAPSHOT- sont concernées :
         # les RC et les versions stables ne sont jamais touchées.
-        IDS=$(gh api --paginate "users/$GITHUB_REPOSITORY_OWNER/packages/container/nida-i/versions" \
+        IDS=$(gh api --paginate "$PACKAGES/versions" \
           --jq ".[] | select(any(.metadata.container.tags[]; contains(\"-SNAPSHOT-\"))) | select(.created_at < \"$CUTOFF\") | .id")
         for ID in $IDS; do
           echo "Suppression de la version $ID"
-          gh api -X DELETE "users/$GITHUB_REPOSITORY_OWNER/packages/container/nida-i/versions/$ID"
+          gh api -X DELETE "$PACKAGES/versions/$ID"
         done
         echo "Terminé ($(echo "$IDS" | grep -c . || true) image(s) supprimée(s))."
