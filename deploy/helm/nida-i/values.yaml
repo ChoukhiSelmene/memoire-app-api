@@ -1,0 +1,81 @@
+# Valeurs par défaut du chart. Chaque environnement les surcharge depuis le repo de configuration
+# (values.yaml de sa branche + secrets déchiffrés).
+
+image:
+  repository: ghcr.io/choukhiselmene/nida-i
+  # Vide = appVersion du chart. Pour une snapshot : tag explicite (ex. 0.1.0-SNAPSHOT-d5aa485)
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# Registre privé : nom d'un secret de type docker-registry présent dans le namespace
+imagePullSecrets: []
+#  - name: ghcr-pull
+
+replicaCount: 1
+
+# Contenu du application.yml de l'environnement, monté dans ./config/ (lu automatiquement par Spring Boot)
+applicationConfig: |
+  spring:
+    jpa:
+      show-sql: false
+
+# Variables d'environnement sensibles (identifiants de base de données...), rangées dans un Secret.
+# Ne jamais les écrire en clair dans un fichier versionné : elles viennent du fichier chiffré (SOPS).
+secretEnv: {}
+#  DB_URL: jdbc:postgresql://postgres:5432/nida
+#  DB_USERNAME: nida
+#  DB_PASSWORD: change-me
+
+# Variables d'environnement non sensibles
+env: {}
+#  SPRING_PROFILES_ACTIVE: dev
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 384Mi
+  limits:
+    memory: 512Mi
+
+service:
+  type: ClusterIP
+  port: 8080
+
+ingress:
+  enabled: false
+  className: ""
+  host: ""
+  annotations: {}
+  # TLS terminé en amont par le reverse proxy : pas de bloc tls par défaut
+  tls: []
+
+probes:
+  # Démarrage lent sur un petit serveur : jusqu'à 5 min avant que la liveness prenne le relais
+  startup:
+    periodSeconds: 5
+    failureThreshold: 60
+  liveness:
+    periodSeconds: 10
+    failureThreshold: 3
+  readiness:
+    periodSeconds: 10
+    failureThreshold: 3
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

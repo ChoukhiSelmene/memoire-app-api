@@ -39,6 +39,15 @@ jobs:
     - name: Build Docker image (no push)
       run: docker build -t nida-i:ci .
 
+    # 3 ter. On vérifie le chart Helm : lint, puis validation des manifestes contre le schéma Kubernetes
+    - name: Lint Helm chart
+      run: |
+        helm lint deploy/helm/nida-i
+        helm template ci deploy/helm/nida-i \
+          --set ingress.enabled=true --set ingress.host=ci.example.org \
+          --set secretEnv.DB_PASSWORD=ci \
+          | docker run -i --rm ghcr.io/yannh/kubeconform:v0.6.7 -strict -summary -
+
     # 4. On lance uniquement l'analyse SonarCloud AVEC le token
     - name: SonarCloud Scan
       env:

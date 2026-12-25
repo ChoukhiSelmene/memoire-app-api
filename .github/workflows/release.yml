@@ -127,6 +127,16 @@ jobs:
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}
 
+    # Le chart Helm porte la même version que l'image : oci://ghcr.io/<owner>/charts/nida-i
+    - name: Package and push Helm chart
+      env:
+        REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        REGISTRY_USER: ${{ github.actor }}
+      run: |
+        echo "$REGISTRY_TOKEN" | helm registry login ghcr.io --username "$REGISTRY_USER" --password-stdin
+        helm package deploy/helm/nida-i --version "$VERSION" --app-version "$VERSION" --destination dist
+        helm push "dist/nida-i-$VERSION.tgz" "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
+
     # Le tag git est créé avec la release, sur le commit qui vient d'être construit
     - name: Create tag and GitHub Release
       env:
@@ -140,4 +150,4 @@ jobs:
           PREVIOUS=$(git tag -l '[0-9]*.[0-9]*.[0-9]*' | grep -v -- '-rc\.' | sort -V | tail -1 || true)
           [[ -n "$PREVIOUS" ]] && ARGS+=(--notes-start-tag "$PREVIOUS")
         fi
-        gh release create "$VERSION" "${ARGS[@]}" --notes "Image : \`$IMAGE:$VERSION\`"
+        gh release create "$VERSION" "${ARGS[@]}" --notes "Image : \`$IMAGE:$VERSION\` · Chart Helm : \`oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts/nida-i --version $VERSION\`"

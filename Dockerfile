@@ -10,9 +10,10 @@ RUN java -Djarmode=tools -jar application.jar extract --layers --destination ext
 FROM eclipse-temurin:21-jre
 WORKDIR /application
 
-# Ne jamais tourner en root dans le conteneur
-RUN groupadd --system spring && useradd --system --gid spring --no-create-home spring
-USER spring
+# Ne jamais tourner en root dans le conteneur.
+# UID numérique : Kubernetes peut alors vérifier runAsNonRoot.
+RUN groupadd --system --gid 10001 spring && useradd --system --uid 10001 --gid spring --no-create-home spring
+USER 10001
 
 COPY --from=builder /builder/extracted/dependencies/ ./
 COPY --from=builder /builder/extracted/spring-boot-loader/ ./
